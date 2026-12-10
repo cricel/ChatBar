@@ -1,17 +1,17 @@
 # ChatBar
 
-A native macOS menu bar app for quick access to OpenAI models—without opening a browser.
+A native macOS menu bar app for quick access to DeepSeek models—without opening a browser.
 
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://developer.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-5.9+-orange.svg)](https://swift.org)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-macOS%2026-blue.svg)](https://developer.apple.com/xcode/swiftui/)
-[![OpenAI](https://img.shields.io/badge/OpenAI-Chat%20Completions-412991.svg)](https://platform.openai.com/)
+[![DeepSeek](https://img.shields.io/badge/DeepSeek-Chat%20Completions-4D6BFE.svg)](https://api-docs.deepseek.com/)
 
 ---
 
 ## Overview
 
-ChatBar lives in the menu bar and provides three focused workflows for drafting and refining text with GPT. Responses stream in real time. The panel uses macOS Liquid Glass controls and collapses back to the menu bar when closed—no Dock icon, no context switching.
+ChatBar lives in the menu bar and provides three focused workflows for drafting and refining text with DeepSeek. Responses stream in real time. The panel uses macOS Liquid Glass controls and collapses back to the menu bar when closed—no Dock icon, no context switching.
 
 ## Features
 
@@ -23,8 +23,9 @@ ChatBar lives in the menu bar and provides three focused workflows for drafting 
 
 Additional capabilities:
 
-- Streaming responses from the OpenAI Chat Completions API
-- Model selection: GPT-5.2 and GPT-5 Mini
+- Streaming responses from the DeepSeek Chat Completions API
+- Model selection: DeepSeek Flash and DeepSeek V4 Pro
+- Thinking effort: Off, Low, High, or Max. The chain of thought streams above the answer
 - Local API key storage via Settings
 - One-click copy of the response to the clipboard
 - Cancel in-flight requests with Stop
@@ -34,7 +35,7 @@ Additional capabilities:
 
 - macOS 26.2 or later
 - Xcode 26 or later
-- An [OpenAI API key](https://platform.openai.com/api-keys)
+- A [DeepSeek API key](https://platform.deepseek.com/api_keys)
 
 ## Getting Started
 
@@ -51,8 +52,8 @@ Select the **ChatBar** scheme and run (**⌘R**). The ChatBar icon appears in th
 ### First-time setup
 
 1. Click the menu bar icon to open the panel.
-2. Open **Settings** (gear) and enter your OpenAI API key.
-3. Choose **GPT-5.2** or **GPT-5 Mini**.
+2. Open **Settings** (gear) and enter your DeepSeek API key.
+3. Choose **DeepSeek Flash** or **DeepSeek V4 Pro**. Set **Thinking** to Off, Low, High, or Max.
 4. Select a mode, enter your content, and press **Send**.
 
 The close (✕) control dismisses the panel. To fully exit, open Settings and choose **Quit ChatBar**.
@@ -64,7 +65,7 @@ ChatBar/
 ├── ChatBar/
 │   ├── ChatBarApp.swift       # App entry and MenuBarExtra
 │   ├── ChatMenuView.swift     # Panel UI, modes, streaming display
-│   ├── ChatGPTService.swift   # OpenAI streaming client
+│   ├── ChatGPTService.swift   # DeepSeek streaming client
 │   ├── ChatBar.entitlements   # App Sandbox and network client
 │   ├── Info.plist
 │   └── Assets.xcassets
@@ -75,7 +76,7 @@ ChatBar/
 ## Privacy
 
 - The API key is stored locally in UserDefaults (not Keychain).
-- Requests go directly to OpenAI; there is no intermediate server.
+- Requests go directly to DeepSeek; there is no intermediate server.
 - The app runs under App Sandbox with outgoing network access only.
 
 ## License

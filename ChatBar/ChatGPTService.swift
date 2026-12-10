@@ -7,9 +7,40 @@
 
 import Foundation
 
-actor ChatGPTService {
-    private let baseURL = "https://api.openai.com/v1/chat/completions"
-    
+/// How long DeepSeek thinks before the answer.
+/// Off skips the chain of thought. The other cases map to `reasoning_effort`.
+enum ThinkingEffort: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case low
+    case high
+    case max
+
+    var id: String { rawValue }
+
+    nonisolated var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .low: return "Low"
+        case .high: return "High"
+        case .max: return "Max"
+        }
+    }
+
+    /// The app defaults to the main actor, so these stay usable from the network actor.
+    nonisolated var usesThinking: Bool { self != .off }
+
+    /// Output budget. Thinking tokens count toward this limit, so leave more room when it is on.
+    nonisolated var maxTokens: Int { usesThinking ? 8192 : 2048 }
+}
+
+enum StreamPiece: Sendable {
+    case reasoning(String)
+    case answer(String)
+}
+
+actor DeepSeekService {
+    private let baseURL = "https://api.deepseek.com/chat/completions"
+
     /// System prompt that gives the AI a consistent personality and style.
     private let systemPrompt = """
     You are a university professor. Be concise, formal, and plain. No flourish. Prefer a short answer.
@@ -20,13 +51,14 @@ actor ChatGPTService {
 
     Output only the content. No preamble, labels, or alternatives. One best answer.
     """
-    
-    /// Streams assistant tokens as they arrive from the OpenAI Chat Completions API.
+
+    /// Streams reasoning and answer tokens from the DeepSeek Chat Completions API.
     func streamMessage(
         _ content: String,
         apiKey: String,
-        model: String
-    ) -> AsyncThrowingStream<String, Error> {
+        model: String,
+        thinking: ThinkingEffort
+    ) -> AsyncThrowingStream<StreamPiece, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -34,6 +66,7 @@ actor ChatGPTService {
                         content: content,
                         apiKey: apiKey,
                         model: model,
+                        thinking: thinking,
                         continuation: continuation
                     )
                     continuation.finish()
@@ -46,41 +79,49 @@ actor ChatGPTService {
             }
         }
     }
-    
+
     private func performStream(
         content: String,
         apiKey: String,
         model: String,
-        continuation: AsyncThrowingStream<String, Error>.Continuation
+        thinking: ThinkingEffort,
+        continuation: AsyncThrowingStream<StreamPiece, Error>.Continuation
     ) async throws {
         guard !apiKey.isEmpty else {
-            throw ChatGPTError.missingAPIKey
+            throw DeepSeekError.missingAPIKey
         }
-        
+
         var request = URLRequest(url: URL(string: baseURL)!)
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        
-        let body: [String: Any] = [
+
+        var body: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": content]
             ],
-            "max_completion_tokens": 2048,
+            "max_tokens": thinking.maxTokens,
             "stream": true
         ]
-        
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        
-        let (bytes, urlResponse) = try await URLSession.shared.bytes(for: request)
-        
-        guard let httpResponse = urlResponse as? HTTPURLResponse else {
-            throw ChatGPTError.invalidResponse
+
+        if thinking.usesThinking {
+            body["thinking"] = ["type": "enabled"]
+            body["reasoning_effort"] = thinking.rawValue
+        } else {
+            body["thinking"] = ["type": "disabled"]
         }
-        
+
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, urlResponse) = try await URLSession.shared.bytes(for: request)
+
+        guard let httpResponse = urlResponse as? HTTPURLResponse else {
+            throw DeepSeekError.invalidResponse
+        }
+
         guard httpResponse.statusCode == 200 else {
             var errorData = Data()
             for try await byte in bytes {
@@ -89,47 +130,50 @@ actor ChatGPTService {
             if let errorJson = try? JSONSerialization.jsonObject(with: errorData) as? [String: Any],
                let error = errorJson["error"] as? [String: Any],
                let message = error["message"] as? String {
-                throw ChatGPTError.apiError(message)
+                throw DeepSeekError.apiError(message)
             }
-            throw ChatGPTError.apiError("HTTP \(httpResponse.statusCode)")
+            throw DeepSeekError.apiError("HTTP \(httpResponse.statusCode)")
         }
-        
+
         for try await line in bytes.lines {
             try Task.checkCancellation()
-            
+
             guard line.hasPrefix("data: ") else { continue }
             let payload = String(line.dropFirst(6))
-            
+
             if payload == "[DONE]" {
                 break
             }
-            
+
             guard let data = payload.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let choices = json["choices"] as? [[String: Any]],
                   let first = choices.first,
-                  let delta = first["delta"] as? [String: Any],
-                  let token = delta["content"] as? String,
-                  !token.isEmpty else {
+                  let delta = first["delta"] as? [String: Any] else {
                 continue
             }
-            
-            continuation.yield(token)
+
+            if let token = delta["reasoning_content"] as? String, !token.isEmpty {
+                continuation.yield(.reasoning(token))
+            }
+            if let token = delta["content"] as? String, !token.isEmpty {
+                continuation.yield(.answer(token))
+            }
         }
     }
 }
 
-enum ChatGPTError: LocalizedError {
+enum DeepSeekError: LocalizedError {
     case missingAPIKey
     case invalidResponse
     case apiError(String)
-    
+
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "Please add your OpenAI API key in Settings"
+            return "Please add your DeepSeek API key in Settings"
         case .invalidResponse:
-            return "Invalid response from ChatGPT"
+            return "Invalid response from DeepSeek"
         case .apiError(let message):
             return message
         }

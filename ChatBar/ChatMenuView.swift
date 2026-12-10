@@ -32,16 +32,16 @@ enum PromptMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum ChatGPTModel: String, CaseIterable, Identifiable {
-    case terra = "gpt-5.6-terra"
-    case luna = "gpt-5.6-luna"
+enum DeepSeekModel: String, CaseIterable, Identifiable {
+    case flash = "deepseek-flash"
+    case pro = "deepseek-v4-pro"
     
     var id: String { rawValue }
     
     var displayName: String {
         switch self {
-        case .terra: return "GPT-5.6 Terra"
-        case .luna: return "GPT-5.6 Luna"
+        case .flash: return "DeepSeek Flash"
+        case .pro: return "DeepSeek V4 Pro"
         }
     }
 }
@@ -54,9 +54,12 @@ struct ChatMenuView: View {
     @State private var rewordInput: String = ""
     @State private var replyPastContent: String = ""
     @State private var replyMainIdea: String = ""
-    @AppStorage("OpenAI_API_Key") private var apiKey: String = ""
-    @AppStorage("ChatGPT_Model") private var selectedModelRaw: String = ChatGPTModel.luna.rawValue
+    @AppStorage("DeepSeek_API_Key") private var apiKey: String = ""
+    @AppStorage("DeepSeek_Model") private var selectedModelRaw: String = DeepSeekModel.flash.rawValue
+    @AppStorage("DeepSeek_Thinking") private var thinkingRaw: String = ThinkingEffort.off.rawValue
     @State private var response: String = ""
+    @State private var reasoning: String = ""
+    @State private var reasoningExpanded: Bool = true
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var copiedToClipboard: Bool = false
@@ -64,10 +67,14 @@ struct ChatMenuView: View {
     @State private var streamTask: Task<Void, Never>?
     @Namespace private var glassNamespace
     
-    private let chatGPTService = ChatGPTService()
+    private let deepSeekService = DeepSeekService()
     
-    private var selectedModel: ChatGPTModel {
-        ChatGPTModel(rawValue: selectedModelRaw) ?? .luna
+    private var selectedThinking: ThinkingEffort {
+        ThinkingEffort(rawValue: thinkingRaw) ?? .off
+    }
+    
+    private var selectedModel: DeepSeekModel {
+        DeepSeekModel(rawValue: selectedModelRaw) ?? .flash
     }
     
     var body: some View {
@@ -86,6 +93,8 @@ struct ChatMenuView: View {
                     inputArea
                         .animation(.snappy(duration: 0.25), value: selectedMode)
                     
+                    thinkingPicker
+                    
                     sendButton
                     
                     if let error = errorMessage {
@@ -95,7 +104,7 @@ struct ChatMenuView: View {
                             .labelStyle(.titleAndIcon)
                     }
                     
-                    if isLoading || !response.isEmpty {
+                    if isLoading || !response.isEmpty || !reasoning.isEmpty {
                         responsePanel
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
@@ -105,9 +114,14 @@ struct ChatMenuView: View {
                 .animation(.snappy(duration: 0.28), value: isLoading && response.isEmpty)
             }
         }
-        .frame(width: 400, height: 540)
+        .frame(width: 400, height: 600)
         .onAppear {
             NSApp.activate(ignoringOtherApps: true)
+            // Drop the key that used to be written into the app, so Settings starts empty.
+            if !UserDefaults.standard.bool(forKey: "DeepSeek_ClearedBundledKey") {
+                apiKey = ""
+                UserDefaults.standard.set(true, forKey: "DeepSeek_ClearedBundledKey")
+            }
             if apiKey.isEmpty {
                 showSettings = true
             }
@@ -165,7 +179,7 @@ struct ChatMenuView: View {
     private var settingsPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("API Key")
+                Text("DeepSeek API Key")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 SecureField("sk-…", text: $apiKey)
@@ -181,7 +195,7 @@ struct ChatMenuView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Picker("Model", selection: $selectedModelRaw) {
-                    ForEach(ChatGPTModel.allCases) { model in
+                    ForEach(DeepSeekModel.allCases) { model in
                         Text(model.displayName).tag(model.rawValue)
                     }
                 }
@@ -273,10 +287,30 @@ struct ChatMenuView: View {
         .background(fieldBackground)
     }
     
+    // MARK: - Thinking
+    
+    private var thinkingPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Thinking", systemImage: "brain")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            
+            Picker("Thinking", selection: $thinkingRaw) {
+                ForEach(ThinkingEffort.allCases) { effort in
+                    Text(effort.displayName).tag(effort.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+        }
+        .help("Off answers right away. Low, High, and Max think longer before the answer.")
+    }
+    
     // MARK: - Send
     
     private var sendButton: some View {
-        Button(action: isLoading ? cancelStream : sendToChatGPT) {
+        Button(action: isLoading ? cancelStream : sendMessage) {
             HStack(spacing: 8) {
                 if isLoading {
                     ProgressView()
@@ -309,7 +343,7 @@ struct ChatMenuView: View {
                 Spacer()
                 
                 if isLoading {
-                    Text("Streaming…")
+                    Text(response.isEmpty && !reasoning.isEmpty ? "Thinking…" : "Streaming…")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -328,10 +362,27 @@ struct ChatMenuView: View {
                 .foregroundStyle(copiedToClipboard ? Color.green : Color.primary)
             }
             
+            if !reasoning.isEmpty {
+                DisclosureGroup(isExpanded: $reasoningExpanded) {
+                    ScrollView {
+                        Text(reasoning)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                } label: {
+                    Text(isLoading && response.isEmpty ? "Thinking…" : "Thinking")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            
             ScrollView {
                 Group {
                     if response.isEmpty && isLoading {
-                        Text("…")
+                        Text(reasoning.isEmpty ? "…" : "Waiting for the answer…")
                             .font(.body)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -388,46 +439,62 @@ struct ChatMenuView: View {
         case .quick:
             return quickInput
         case .reword:
-            return "Reword. Same meaning, similar length.\n\n\(rewordInput)"
+            return "Reword and refine. Keep the same meaning.\n\n\(rewordInput)"
         case .reply:
             return "Write a brief reply.\n\nTo:\n\(replyPastContent)\n\nIdea:\n\(replyMainIdea)"
         }
     }
     
-    private func sendToChatGPT() {
+    private func sendMessage() {
         guard canSend else { return }
         
         streamTask?.cancel()
         errorMessage = nil
         isLoading = true
         response = ""
+        reasoning = ""
+        reasoningExpanded = true
         
         let prompt = buildPrompt()
         let key = apiKey
         let model = selectedModel.rawValue
+        let thinking = selectedThinking
         
         streamTask = Task {
             var receivedAnyToken = false
             
             do {
-                let stream = await chatGPTService.streamMessage(prompt, apiKey: key, model: model)
-                for try await token in stream {
+                let stream = await deepSeekService.streamMessage(
+                    prompt,
+                    apiKey: key,
+                    model: model,
+                    thinking: thinking
+                )
+                for try await piece in stream {
                     try Task.checkCancellation()
-                    await MainActor.run {
-                        if !receivedAnyToken {
-                            withAnimation(.snappy(duration: 0.28)) {
-                                response = token
-                            }
-                        } else {
-                            response += token
+                    switch piece {
+                    case .reasoning(let token):
+                        await MainActor.run {
+                            reasoning += token
                         }
-                        receivedAnyToken = true
+                    case .answer(let token):
+                        await MainActor.run {
+                            if !receivedAnyToken {
+                                withAnimation(.snappy(duration: 0.28)) {
+                                    response = token
+                                }
+                            } else {
+                                response += token
+                            }
+                            receivedAnyToken = true
+                        }
                     }
                 }
                 await MainActor.run {
                     isLoading = false
+                    reasoning = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
                     if response.isEmpty {
-                        errorMessage = "No response from ChatGPT"
+                        errorMessage = "No response from DeepSeek"
                     } else {
                         response = response.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
@@ -508,5 +575,5 @@ private extension View {
 
 #Preview {
     ChatMenuView()
-        .frame(width: 400, height: 540)
+        .frame(width: 400, height: 600)
 }
